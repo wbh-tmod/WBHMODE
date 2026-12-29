@@ -275,7 +275,15 @@ Items: {
 
 	VirtualArmy: {
 		DisplayName: Virtual Army
-		Tooltip: ""
+		Tooltip:
+			'''
+			Summons a virtual soldier that fights up close
+			Each hit has a 25% chance to inflict Derelict for 5 seconds
+			Locks onto enemies within 120 tiles and dashes at targets over 30 tiles away
+			Also dashes after spending 2 seconds more than 30 tiles from you
+			Dashes deal double damage and continue 25 tiles past the target, with a 2-second cooldown
+			After 2 seconds beyond 60 tiles, it explodes in a 5-tile radius and returns to your side
+			'''
 	}
 
 	SculptureWoodWorkbench: {
@@ -375,6 +383,7 @@ Projectiles: {
 	ErrorArrowProjectile.DisplayName: Error Arrow Projectile
 	HalfDeclineArrowProjectile.DisplayName: Half Decline Arrow Projectile
 	VirtualSoldier.DisplayName: Virtual Soldier
+	VirtualSoldierExplosion.DisplayName: Virtual Soldier Explosion
 }
 
 Tiles: {
@@ -426,8 +435,8 @@ Buffs: {
 	}
 
 	VirtualSoldierBuff: {
-		DisplayName: Virtual Soldier Buff
-		Description: Mods.WBHMODE.Buffs.VirtualSoldierBuff.Description
+		DisplayName: Virtual Soldier
+		Description: A virtual soldier fights for you
 	}
 }
 

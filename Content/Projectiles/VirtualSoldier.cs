@@ -1,423 +1,327 @@
 ﻿using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Text;
-using System.Threading.Tasks;
-using Terraria.ModLoader;
 using Microsoft.Xna.Framework;
-using Terraria.ID;
+using Microsoft.Xna.Framework.Graphics;
 using Terraria;
-using WBHMODE.Common.Players;
 using Terraria.GameContent;
-using System.IO;
+using Terraria.ID;
+using Terraria.ModLoader;
+using WBHMODE.Common.Players;
 using WBHMODE.Content.Buffs;
 
 namespace WBHMODE.Content.Projectiles
 {
     public class VirtualSoldier : ModProjectile
     {
-        public enum ProjectileState
-        {
-            MoveAroundPlayer,
-            Attack, // 重命名为Attack更贴合近战逻辑，包含贴近+远离循环
-        };
+        private const int Tile = 16;
+        private const int Second = 60;
+        private const int LockRange = 120; // * Tile;
+        private const int DashRange = 30; // * Tile;
+        private const int RecallRange = 60; // * Tile;
+        private const int AwayDelay = 2 * Second;
+        private const int DashCooldown = 2 * Second;
+        private const int FollowThroughDistance = 25; // * Tile;
+        private const int DashSpeed = 32;
+        private const float DashDamage = 2f;
+        private const int SwingDuration = 12;
 
-        // 新增攻击阶段枚举，控制贴近/远离
-        private enum AttackPhase
+        private enum Action
         {
-            Approach,   // 贴近敌人
-            Retreat,    // 远离敌人
-            Cooldown    // 后撤冷却（1秒）
+            Fly,
+            Swing,
+            Dash,
+            FollowThrough
         }
 
-        private float Timer
+        // ai[0] 的初始值为 0，NPC 编号从 0 开始，所以存储编号 + 1。
+        private int TargetIndex
         {
-            get { return Projectile.ai[0]; }
-            set { Projectile.ai[0] = value; }
+            get => (int)Projectile.ai[0] - 1;
+            set => Projectile.ai[0] = value + 1;
         }
 
-        public ProjectileState State
+        private Action State
         {
-            get { return (ProjectileState)(int)Projectile.ai[1]; }
-            set { Projectile.ai[1] = (int)value; }
+            get => (Action)Projectile.ai[1];
+            set => Projectile.ai[1] = (float)value;
         }
 
-        // 新增：攻击阶段（存储在localAI，避免同步问题）
-        private AttackPhase CurrentAttackPhase
-        {
-            get { return (AttackPhase)(int)Projectile.localAI[0]; }
-            set { Projectile.localAI[0] = (int)value; }
-        }
+        private ref float StateTicks => ref Projectile.ai[2];
+        private bool IsDashing => State is Action.Dash or Action.FollowThrough;
 
-        // 新增：攻击阶段计时器（控制1秒后撤）
-        private float AttackPhaseTimer
-        {
-            get { return Projectile.localAI[1]; }
-            set { Projectile.localAI[1] = value; }
-        }
+        // 只有所属玩家决定锁敌、发起冲刺和重生，其他客户端按同步的 ai 和速度播放。
+        private int awayTicks;
+        private int recallTicks;
+        private int dashCooldown;
+        private Vector2 stepStart;
 
-        public Vector2 TargetLocation = new Vector2();
-        private static float _nearPlayerSpeed = 0.1f;
-        // 配置参数：攻击距离、后撤距离、后撤时长（60帧=1秒）
-        private const float AttackDistance = 50f;    // 近战攻击距离
-        private const float RetreatDistance = 150f;  // 后撤目标距离
-        private const int RetreatDuration = 60;      // 后撤冷却时长（1秒）
-        private const float ApproachSpeed = 8f;      // 贴近速度
-        private const float RetreatSpeed = 6f;       // 后撤速度
-
-        public override void SetDefaults()
+        public override void SetStaticDefaults()
         {
-            Projectile.width = 16;
-            Projectile.height = 16;
-            Projectile.friendly = true;
-            Projectile.aiStyle = -1;
-            Projectile.timeLeft = 3;
-            Projectile.penetrate = -1;
-            Projectile.ignoreWater = true;
-            Projectile.tileCollide = false;
-            Projectile.scale = 1.1f;
-            // 召唤物必备的属性
-            Projectile.netImportant = true;
-            Projectile.minionSlots = 1;
-            Projectile.minion = true;
+            Main.projPet[Type] = true;
+            ProjectileID.Sets.MinionTargettingFeature[Type] = true;
             ProjectileID.Sets.MinionSacrificable[Type] = true;
             ProjectileID.Sets.CultistIsResistantTo[Type] = true;
         }
 
-        /// <summary>
-        /// 没有接触伤害
-        /// </summary>
-        /// <returns></returns>
-        public override bool MinionContactDamage()
+        public override void SetDefaults()
         {
-            return false;
+            Projectile.width = Projectile.height = 16;
+            Projectile.scale = 1.1f;
+            Projectile.aiStyle = -1;
+            Projectile.timeLeft = 3;
+            Projectile.friendly = true;
+            Projectile.penetrate = -1;
+            Projectile.ignoreWater = true;
+            Projectile.tileCollide = false;
+            Projectile.netImportant = true;
+            Projectile.minionSlots = 1;
+            Projectile.minion = true;
+            Projectile.DamageType = DamageClass.Summon;
+            Projectile.usesLocalNPCImmunity = true;
+            Projectile.localNPCHitCooldown = 15;
+            Projectile.idStaticNPCHitCooldown = 12;
         }
 
-        /// <summary>
-        /// 寻找最近的敌方单位
-        /// </summary>
-        /// <param name="position"></param>
-        /// <param name="maxDistance"></param>
-        /// <param name="predicate"></param>
-        /// <returns></returns>
-        public static NPC FindCloestEnemy(Vector2 position, float maxDistance, Func<NPC, bool> predicate)
-        {
-            float maxDis = maxDistance;
-            NPC res = null;
-            foreach (var npc in Main.npc.Where(n => n.active && !n.friendly && predicate(n)))
-            {
-                float dis = Vector2.Distance(position, npc.Center);
-                if (dis < maxDis)
-                {
-                    maxDis = dis;
-                    res = npc;
-                }
-            }
-            return res;
-        }
+        public override bool MinionContactDamage() => true;
 
         public override void AI()
         {
             Player player = Main.player[Projectile.owner];
-            var modPlayer = player.GetModPlayer<ModGlobalPlayer>();
-
-            if (player.dead)
+            if (!player.active || player.dead)
             {
-                modPlayer.VirtualArmyBuff = false;
+                Projectile.Kill();
+                return;
             }
-            if (modPlayer.VirtualArmyBuff)
-            {
+
+            if (player.GetModPlayer<ModGlobalPlayer>().VirtualArmyBuff)
                 Projectile.timeLeft = 2;
-            }
-            player.AddBuff(ModContent.BuffType<VirtualSoldierBuff>(), 2);
 
-            ProjectileState prevState = State;
-            NPC tar = null;
-
-            // 如果有强制瞄准位置，就进入攻击状态
-            if (TargetLocation != Vector2.Zero)
+            if (Projectile.owner == Main.myPlayer)
             {
-                State = ProjectileState.Attack;
+                float distanceSq = Projectile.DistanceSQ(player.Center);
+                awayTicks = distanceSq > DashRange * DashRange ? awayTicks + 1 : 0;
+                recallTicks = distanceSq > RecallRange * RecallRange ? recallTicks + 1 : 0;
+                if (dashCooldown > 0)
+                    dashCooldown--;
+
+                if (recallTicks >= AwayDelay)
+                {
+                    ExplodeAndRecall(player);
+                    return;
+                }
+
+                if (!IsDashing)
+                    UpdateTarget(player);
+            }
+
+            stepStart = Projectile.Center;
+            NPC target = TargetIndex >= 0 ? Main.npc[TargetIndex] : null;
+            if (IsDashing)
+                UpdateDash(target);
+            else
+                Fly(player, target);
+
+            Projectile.usesLocalNPCImmunity = !IsDashing;
+            Projectile.usesIDStaticNPCImmunity = IsDashing;
+            StateTicks++;
+        }
+
+        private void ChangeAction(Action next)
+        {
+            State = next;
+            StateTicks = 0;
+            Projectile.netUpdate = true;
+        }
+
+        private bool CanLock(NPC npc) =>
+            npc.CanBeChasedBy(Projectile) && Projectile.DistanceSQ(npc.Center) <= LockRange * LockRange;
+
+        private int FindTarget(Player player)
+        {
+            if (player.HasMinionAttackTargetNPC && CanLock(Main.npc[player.MinionAttackTargetNPC]))
+                return player.MinionAttackTargetNPC;
+
+            if (TargetIndex >= 0 && CanLock(Main.npc[TargetIndex]))
+                return TargetIndex;
+
+            int closest = -1;
+            float bestDistanceSq = LockRange * LockRange;
+            foreach (NPC npc in Main.ActiveNPCs)
+            {
+                float distanceSq = Projectile.DistanceSQ(npc.Center);
+                if (distanceSq <= bestDistanceSq && npc.CanBeChasedBy(Projectile))
+                {
+                    closest = npc.whoAmI;
+                    bestDistanceSq = distanceSq;
+                }
+            }
+            return closest;
+        }
+
+        private void UpdateTarget(Player player)
+        {
+            int next = FindTarget(player);
+            if (next != TargetIndex)
+            {
+                TargetIndex = next;
+                Projectile.netUpdate = true;
+            }
+
+            if (next < 0 || dashCooldown > 0)
+                return;
+
+            if (awayTicks >= AwayDelay || Projectile.DistanceSQ(Main.npc[next].Center) > DashRange * DashRange)
+                ChangeAction(Action.Dash);
+        }
+
+        private Vector2 IdlePosition(Player player)
+        {
+            int slot = Projectile.minionPos;
+            float bob = 4f * MathF.Sin(Main.GameUpdateCount * 0.06f + slot);
+            return player.Center + new Vector2(-player.direction * (36 + 26 * (slot % 4)), -34 - 24 * (slot / 4) + bob);
+        }
+
+        private void Fly(Player player, NPC target)
+        {
+            if (State == Action.Swing && StateTicks >= SwingDuration)
+                State = Action.Fly;
+
+            Vector2 destination = target?.Center ?? IdlePosition(player);
+            Vector2 offset = destination - Projectile.Center;
+            float speed = target == null ? 14f : 11f;
+            Vector2 desired = offset.SafeNormalize(Vector2.Zero) * Math.Min(speed, offset.Length() * 0.3f);
+            Projectile.velocity = Vector2.Lerp(Projectile.velocity, desired, 0.25f);
+            if (offset.LengthSquared() > 4f && State != Action.Swing)
+                Projectile.rotation = offset.ToRotation();
+        }
+
+        private void UpdateDash(NPC target)
+        {
+            if (State == Action.FollowThrough)
+            {
+                // 只计算命中目标后的路程。最后一步截短，避免多走半格。
+                float remaining = FollowThroughDistance - StateTicks * DashSpeed;
+                if (remaining <= 0)
+                {
+                    EndDash();
+                    return;
+                }
+                Projectile.velocity = Projectile.velocity.SafeNormalize(Vector2.UnitX) * Math.Min(DashSpeed, remaining);
             }
             else
             {
-                NPC npc = FindCloestEnemy(Projectile.Center, 1200f, (n) =>
+                // 锁定目标失效或一直无法命中时，退出冲刺，避免永久保留双倍伤害。
+                if (target == null || !CanLock(target) || StateTicks >= AwayDelay)
                 {
-                    return n.CanBeChasedBy() && !n.dontTakeDamage && Collision.CanHitLine(Projectile.Center, 1, 1, n.Center, 1, 1);
-                });
-
-                if (Vector2.Distance(Projectile.Center, player.Center) < 700)
-                {
-                    tar = npc;
+                    EndDash();
+                    return;
                 }
-
-                // 如果能找到NPC进入攻击状态，否则返回玩家身边
-                if (tar != null)
-                {
-                    State = ProjectileState.Attack;
-                }
-                else
-                {
-                    State = ProjectileState.MoveAroundPlayer;
-                    // 重置攻击阶段，回到初始状态
-                    CurrentAttackPhase = AttackPhase.Approach;
-                    AttackPhaseTimer = 0;
-                }
+                Vector2 direction = (target.Center - Projectile.Center).SafeNormalize(Projectile.rotation.ToRotationVector2());
+                Projectile.velocity = direction * DashSpeed;
             }
-
-            // 状态切换时重置计时器
-            if (prevState != State)
-            {
-                Timer = 0;
-                CurrentAttackPhase = AttackPhase.Approach; // 切换到攻击状态时默认开始贴近
-                AttackPhaseTimer = 0;
-                Projectile.netUpdate = true;
-            }
-
-            switch (State)
-            {
-                case ProjectileState.MoveAroundPlayer:
-                    {
-                        MoveAroundPlayer(player);
-                        break;
-                    }
-                case ProjectileState.Attack:
-                    {
-                        var targetPosition = (TargetLocation == Vector2.Zero) ? tar.Center : TargetLocation;
-                        // 攻击循环逻辑（贴近-远离-冷却）
-                        AttackCycle(targetPosition - Projectile.Center);
-                        // 近战攻击判定
-                        MeleeAttackAround(targetPosition - Projectile.Center);
-                        break;
-                    }
-            }
-
-            // 速度限制和基础轨迹处理
-            if (Projectile.velocity.Length() > 16)
-            {
-                Projectile.velocity *= 0.98f;
-            }
-            if (Math.Abs(Projectile.velocity.X) < 0.01f || Math.Abs(Projectile.velocity.Y) < 0.01f)
-            {
-                Projectile.velocity = Main.rand.NextVector2Circular(1, 1) * 2f;
-                Projectile.netUpdate = true;
-            }
-
             Projectile.rotation = Projectile.velocity.ToRotation();
-
-            // 移动特效
-            if (Projectile.velocity.Length() > 6)
-            {
-                Dust dust = Dust.NewDustDirect(Projectile.position, Projectile.width, Projectile.height,
-                    DustID.Torch, -Projectile.velocity.X, -Projectile.velocity.Y, 100, Color.Red, 1.0f);
-                dust.noGravity = true;
-                dust.position = Projectile.Center - Projectile.velocity;
-            }
         }
 
-        /// <summary>
-        /// 攻击循环逻辑：贴近→远离→冷却→再贴近
-        /// </summary>
-        /// <param name="diff">召唤物到目标的向量</param>
-        private void AttackCycle(Vector2 diff)
+        private void EndDash()
         {
-            float distance = diff.Length();
-            diff.Normalize();
+            dashCooldown = DashCooldown;
+            Projectile.velocity = Vector2.Zero;
+            ChangeAction(Action.Fly);
+        }
 
-            // 攻击阶段计时器递增
-            AttackPhaseTimer++;
+        private void ExplodeAndRecall(Player player)
+        {
+            Projectile.NewProjectile(Projectile.GetSource_FromAI(), Projectile.Center, Vector2.Zero,
+                ModContent.ProjectileType<VirtualSoldierExplosion>(), Projectile.damage, Projectile.knockBack, Projectile.owner);
 
-            // 存储侧方撤退的方向（用localAI2临时存储，避免每帧随机变化）
-            float retreatAngle = Projectile.localAI[2];
+            // 复用召唤物，保留召唤栏、武器加成和已有的冲刺冷却。
+            if (IsDashing)
+                dashCooldown = DashCooldown;
+            awayTicks = recallTicks = 0;
+            TargetIndex = -1;
+            ChangeAction(Action.Fly);
+            Projectile.Center = IdlePosition(player);
+            Projectile.velocity = Vector2.Zero;
+            Projectile.usesLocalNPCImmunity = true;
+            Projectile.usesIDStaticNPCImmunity = false;
+        }
 
-            switch (CurrentAttackPhase)
+        public override bool? Colliding(Rectangle projHitbox, Rectangle targetHitbox)
+        {
+            if (!IsDashing)
+                return null;
+
+            // 用本次移动的整条线段扫过敌怪，计入虚像兵自身的宽高。
+            targetHitbox.Inflate(projHitbox.Width / 2, projHitbox.Height / 2);
+            return Collision.CheckAABBvLineCollision(targetHitbox.TopLeft(), targetHitbox.Size(), stepStart, Projectile.Center);
+        }
+
+        public override void ModifyHitNPC(NPC target, ref NPC.HitModifiers modifiers)
+        {
+            if (IsDashing)
+                modifiers.SourceDamage *= DashDamage;
+        }
+
+        internal static void TryApplyDerelict(NPC target)
+        {
+            if (Main.rand.NextBool(4))
+                target.AddBuff(ModContent.BuffType<DerelictDebuff>(), 5 * Second);
+        }
+
+        public override void OnHitNPC(NPC target, NPC.HitInfo hit, int damageDone)
+        {
+            TryApplyDerelict(target);
+
+            if (State == Action.Dash && target.whoAmI == TargetIndex)
+                ChangeAction(Action.FollowThrough);
+            else if (State == Action.Fly)
             {
-                // 阶段1：贴近敌人（直到进入攻击距离）
-                case AttackPhase.Approach:
-                    {
-                        // 向敌人移动，速度更快
-                        Projectile.velocity = Vector2.Lerp(Projectile.velocity, diff * ApproachSpeed, 0.1f);
-
-                        // 进入攻击距离后，切换到后撤阶段，同时确定侧方撤退方向
-                        if (distance <= AttackDistance)
-                        {
-                            CurrentAttackPhase = AttackPhase.Retreat;
-                            AttackPhaseTimer = 0;
-                            // 随机选择左侧或右侧撤退（旋转90° 或 -90°）
-                            retreatAngle = Main.rand.NextBool() ? MathHelper.PiOver2 : -MathHelper.PiOver2;
-                            Projectile.localAI[2] = retreatAngle; // 保存方向，避免中途改变
-                        }
-                        break;
-                    }
-
-                // 阶段2：从敌人侧方远离（后撤到指定距离）
-                case AttackPhase.Retreat:
-                    {
-                        // 将朝向敌人的向量，旋转到侧方 → 再反向就是侧方撤退方向
-                        Vector2 sideDir = diff.RotatedBy(retreatAngle);
-                        Vector2 retreatDir = -sideDir; // 侧方撤退的最终方向
-
-                        // 沿着侧方方向撤退
-                        Projectile.velocity = Vector2.Lerp(Projectile.velocity, retreatDir * RetreatSpeed, 0.1f);
-
-                        // 后撤到目标距离，或移动超时（防止卡墙），切换到冷却阶段
-                        if (distance >= RetreatDistance || AttackPhaseTimer > 30)
-                        {
-                            CurrentAttackPhase = AttackPhase.Cooldown;
-                            AttackPhaseTimer = 0; // 重置冷却计时器
-                        }
-                        break;
-                    }
-
-                // 阶段3：冷却1秒后，重新贴近
-                case AttackPhase.Cooldown:
-                    {
-                        // 冷却期间缓慢移动，保持位置
-                        Projectile.velocity *= 0.95f;
-
-                        // 1秒（60帧）冷却结束，回到贴近阶段
-                        if (AttackPhaseTimer >= RetreatDuration)
-                        {
-                            CurrentAttackPhase = AttackPhase.Approach;
-                            AttackPhaseTimer = 0; // 重置阶段计时器
-                            Projectile.localAI[2] = 0; // 清空侧方方向缓存
-                        }
-                        break;
-                    }
+                // 短暂回弹，下一次贴近时仍由引擎负责碰撞和无敌帧。
+                Projectile.velocity = -Projectile.rotation.ToRotationVector2() * 6f;
+                ChangeAction(Action.Swing);
             }
         }
 
         public override bool PreDraw(ref Color lightColor)
         {
-            var tex = TextureAssets.Projectile[Type].Value;
-            var rot = Projectile.rotation + (float)Math.PI / 2f;
-            Main.spriteBatch.Draw(tex, Projectile.Center - Main.screenPosition, null, Color.White, rot,
-                tex.Size() / 2f, Projectile.scale, 0, 0);
+            var texture = TextureAssets.Projectile[Type].Value;
+            Vector2 center = Projectile.Center - Main.screenPosition;
+            float rotation = Projectile.rotation + MathHelper.PiOver2;
+            Vector2 origin = texture.Size() / 2f;
+
+            if (IsDashing)
+            {
+                for (int i = 4; i > 0; i--)
+                {
+                    float fade = 1f - i * 0.18f;
+                    Main.EntitySpriteDraw(texture, center - Projectile.velocity * (0.45f * i), null,
+                        Color.OrangeRed * fade, rotation, origin, Projectile.scale * fade, SpriteEffects.None);
+                }
+            }
+            else if (State == Action.Swing)
+            {
+                float progress = StateTicks / SwingDuration;
+                rotation += MathF.Sin(progress * MathHelper.TwoPi) * 0.65f;
+                DrawSlash(center, progress);
+            }
+
+            Main.EntitySpriteDraw(texture, center, null, Color.White, rotation, origin, Projectile.scale, SpriteEffects.None);
             return false;
         }
 
-        // 保留原有远程射击方法（备用）
-        public void ShootAround(Vector2 diff)
+        // 用渐细的红白弧光表现挥击，贴图的转动不会改变碰撞范围。
+        private void DrawSlash(Vector2 center, float progress)
         {
-            Timer++;
-            float distance = diff.Length();
-            diff.Normalize();
-            Projectile.rotation = diff.ToRotation();
-            if (Timer % 30 < 1)
+            float arc = Projectile.rotation + MathHelper.Lerp(-1.2f, 2.2f, progress);
+            float fade = MathF.Sin(progress * MathHelper.Pi);
+            for (int i = 0; i < 12; i++)
             {
-                Projectile.NewProjectileDirect(Projectile.GetSource_FromAI(),
-                    Projectile.Center + Projectile.velocity + diff * 30, diff * 13f,
-                    ProjectileID.GreenLaser,
-                    Projectile.damage + 5, Projectile.knockBack, Projectile.owner);
+                float strength = 1f - i / 12f;
+                float angle = arc - i * 0.14f;
+                Vector2 point = center + angle.ToRotationVector2() * (15f + 6f * fade);
+                Color color = Color.Lerp(Color.Crimson, Color.White, strength * strength);
+                Main.EntitySpriteDraw(TextureAssets.MagicPixel.Value, point, new Rectangle(0, 0, 1, 1),
+                    color * (strength * fade), angle, new Vector2(0.5f), new Vector2(5f * strength, 4f), SpriteEffects.None);
             }
-            if (distance > 500)
-            {
-                Projectile.velocity = (Projectile.velocity * 20f + diff * 5) / 21f;
-            }
-            else
-            {
-                Projectile.velocity *= 0.97f;
-            }
-            if (distance > 200)
-            {
-                Projectile.velocity = (Projectile.velocity * 40f + diff * 5) / 41f;
-            }
-            else if (distance < 180)
-            {
-                Projectile.velocity = (Projectile.velocity * 20f + diff * -4) / 21f;
-            }
-        }
-
-        // 攻击冷却计时器
-        private int attackCooldown = 0;
-
-        /// <summary>
-        /// 近战攻击逻辑（保留原有，仅移除重复的移动控制）
-        /// </summary>
-        /// <param name="diff"></param>
-        public void MeleeAttackAround(Vector2 diff)
-        {
-            Timer++;
-            attackCooldown = Math.Max(0, attackCooldown - 1);
-
-            float distance = diff.Length();
-            diff.Normalize();
-            Projectile.rotation = diff.ToRotation();
-
-            // 仅在贴近阶段且冷却结束时触发攻击
-            if (CurrentAttackPhase == AttackPhase.Approach && attackCooldown <= 0 && distance < AttackDistance)
-            {
-                foreach (NPC npc in Main.npc)
-                {
-                    if (npc.active && !npc.friendly && !npc.dontTakeDamage && npc.CanBeChasedBy())
-                    {
-                        float hitboxDistance = Vector2.Distance(Projectile.Center, npc.Center);
-                        if (hitboxDistance < Projectile.width / 2 + npc.width / 2)
-                        {
-                            // 适配官方StrikeNPC接口
-                            int hitDirection = diff.X > 0 ? 1 : -1; // 根据朝向确定打击方向（左右）
-                            npc.SimpleStrikeNPC(
-                                Projectile.damage + 10,          // 第1个参数：伤害值（近战伤害+10）
-                                hitDirection,                    // 第3个参数：打击方向（1=右，-1=左）
-                                false,                           // 第4个参数：是否暴击（默认false）
-                                0f,
-                                //Projectile.knockBack,            // 第2个参数：击退力
-                                DamageClass.Summon,                           // 第5个参数：伤害种类
-                                false                            // 第6个参数：是否禁止玩家交互（默认false）
-                            );
-                            npc.AddBuff(ModContent.BuffType<DerelictDebuff>(), 300);
-
-                            // 攻击特效
-                            for (int i = 0; i < 5; i++)
-                            {
-                                Dust.NewDust(Projectile.position, Projectile.width, Projectile.height,
-                                             DustID.Firefly, diff.X * 2, diff.Y * 2, 0, default, 1f);
-                            }
-
-                            attackCooldown = 15; // 攻击冷却0.25秒
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-
-        /// <summary>
-        /// 绕玩家移动逻辑
-        /// </summary>
-        /// <param name="player"></param>
-        private void MoveAroundPlayer(Player player)
-        {
-            Vector2 diff = Projectile.Center - player.Center;
-            diff.Normalize();
-            Projectile.velocity -= diff * 0.2f;
-
-            if (Projectile.Center.X < player.Center.X)
-            {
-                Projectile.velocity.X += _nearPlayerSpeed;
-            }
-            if (Projectile.Center.X > player.Center.X)
-            {
-                Projectile.velocity.X -= _nearPlayerSpeed;
-            }
-            if (Projectile.Center.Y < player.Center.Y)
-            {
-                Projectile.velocity.Y += _nearPlayerSpeed;
-            }
-            if (Projectile.Center.Y > player.Center.Y)
-            {
-                Projectile.velocity.Y -= _nearPlayerSpeed;
-            }
-        }
-
-        public override void SendExtraAI(BinaryWriter writer)
-        {
-            writer.WriteVector2(TargetLocation);
-        }
-
-        public override void ReceiveExtraAI(BinaryReader reader)
-        {
-            TargetLocation = reader.ReadVector2();
         }
     }
 }
