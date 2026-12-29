@@ -1,15 +1,26 @@
-using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Text;
-using System.Threading.Tasks;
+using System.IO;
+using Terraria;
+using Terraria.ID;
 using Terraria.ModLoader;
+using WBHMODE.Common.Players;
 
 namespace WBHMODE
 {
-	// Please read https://github.com/tModLoader/tModLoader/wiki/Basic-tModLoader-Modding-Guide#mod-skeleton-contents for more information about the various files in a mod.
-	public class WBHMODE : Mod
-	{
+    internal enum ModMessage : byte
+    {
+        HalfDeclineProjectileHit
+    }
 
-	}
+    public class WBHMODE : Mod
+    {
+        public override void HandlePacket(BinaryReader reader, int whoAmI)
+        {
+            if (Main.netMode != NetmodeID.Server || (uint)whoAmI >= Main.maxPlayers || !Main.player[whoAmI].active)
+                return;
+
+            if (reader.BaseStream.Length - reader.BaseStream.Position >= sizeof(byte) + sizeof(uint) &&
+                (ModMessage)reader.ReadByte() == ModMessage.HalfDeclineProjectileHit)
+                Main.player[whoAmI].GetModPlayer<ModGlobalPlayer>().ConfirmProjectileHit(reader.ReadUInt32());
+        }
+    }
 }

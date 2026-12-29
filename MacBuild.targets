@@ -1,0 +1,7 @@
+<Project>
+	<!-- Match tModLoader's macOS launcher. Set DYLD after MSBuild starts its shell. -->
+	<Target Name="BuildMod" AfterTargets="Build" Condition="'$(BuildMod)' == 'true'">
+		<Exec WorkingDirectory="$(tMLSteamPath)"
+		      Command="DYLD_LIBRARY_PATH=&quot;$(tMLLibraryPath)/Native/OSX&quot; dotnet $(tMLServerPath) -build &quot;$(ProjectDir)&quot; -eac &quot;$(TargetPath)&quot; -define &quot;$(DefineConstants)&quot; -unsafe $(AllowUnsafeBlocks) $(ExtraBuildModFlags)" />
+	</Target>
+</Project>

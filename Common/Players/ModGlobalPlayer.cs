@@ -7,6 +7,9 @@ using System.Threading.Tasks;
 using Terraria;
 using Terraria.ModLoader;
 using WBHMODE.Content.Buffs;
+using WBHMODE.Common.GlobalNPCs;
+using WBHMODE.Common.GlobalProjectiles;
+using WBHMODE.Common.Systems;
 using Terraria.ID;
 using Terraria.DataStructures;
 using WBHMODE.Content.Projectiles;
@@ -25,6 +28,9 @@ namespace WBHMODE.Common.Players
         public int silenceTimer;
 
         public bool VirtualArmyBuff;
+        private int pendingProjectileType;
+        private uint pendingHitTick;
+
         //public int composureRingBuffTimer;
         public override void ResetEffects()
         {
@@ -37,6 +43,50 @@ namespace WBHMODE.Common.Players
             //composureRingBuffTimer = 0;
             VirtualArmyBuff = false;
         }
+
+        public override void OnHurt(Player.HurtInfo info)
+        {
+            if (Main.netMode == NetmodeID.MultiplayerClient && Player.whoAmI != Main.myPlayer)
+                return;
+
+            pendingProjectileType = 0;
+            PlayerDeathReason source = info.DamageSource;
+            if (info.Cancelled || info.PvP || info.Damage <= 0 || source == null)
+                return;
+
+            int index = source.SourceProjectileLocalIndex;
+            if ((uint)index < Main.maxProjectiles)
+            {
+                if (Main.netMode == NetmodeID.Server)
+                {
+                    // 原版受伤消息先到。弹幕下标只在受伤客户端有效，服务器等它回传标识。
+                    pendingProjectileType = source.SourceProjectileType;
+                    pendingHitTick = Main.GameUpdateCount;
+                    return;
+                }
+
+                // 部分敌弹的 owner 是 255，tML 不一定会调用 GlobalProjectile.OnHitPlayer。
+                Projectile projectile = Main.projectile[index];
+                if (projectile.type == source.SourceProjectileType && projectile.hostile && !projectile.trap)
+                    projectile.GetGlobalProjectile<HalfDeclineProjectile>().OnDamagePlayer();
+            }
+            else if (Main.netMode != NetmodeID.MultiplayerClient && (uint)source.SourceNPCIndex < Main.maxNPCs)
+            {
+                NPC npc = Main.npc[source.SourceNPCIndex];
+                if (npc.active)
+                    npc.GetGlobalNPC<ModGlobalNPC>().RecoverHalfDecline(npc);
+            }
+        }
+
+        internal void ConfirmProjectileHit(uint shotId)
+        {
+            // 每次受伤只接受一次对应通知，防止重复结算。
+            int type = pendingProjectileType;
+            pendingProjectileType = 0;
+            if (type > 0 && Main.GameUpdateCount - pendingHitTick <= 30)
+                ModContent.GetInstance<HalfDeclineShotSystem>().ResolveHit(shotId, type);
+        }
+
         public override void PostHurt(Player.HurtInfo info)
         {
             //if (composureRingBuff && composureRingBuffTimer == 0)

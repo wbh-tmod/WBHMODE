@@ -2,6 +2,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
@@ -10,6 +11,8 @@ using Terraria;
 using Terraria.DataStructures;
 using Terraria.ID;
 using Terraria.ModLoader;
+using Terraria.ModLoader.IO;
+using WBHMODE.Content.Buffs;
 
 namespace WBHMODE.Common.GlobalNPCs
 {
@@ -21,9 +24,10 @@ namespace WBHMODE.Common.GlobalNPCs
 
         public bool acidEtchingDebuff; // 酸蚀
 
-        public bool halfDeclineDebuff; // 半衰
-        //public int halfDeclineFlag;
-        public int lifeMax2; // original lifeMax
+        internal int HalfDeclineTicks;
+        internal int HalfDeclineBaseLifeMax;
+        private (int Life, int Max) halfDeclineRatio;
+        private bool syncHalfDeclineLife;
 
         public bool derelictDebuff; // 破败
         public bool derelictDebuffFlag; // 破败结算
@@ -36,9 +40,10 @@ namespace WBHMODE.Common.GlobalNPCs
 
         public override void ResetEffects(NPC npc) {
             acidEtchingDebuff = false;
-            halfDeclineDebuff = false;
-            //halfDeclineFlag = 0;
-            //lifeMax2 = npc.lifeMax;
+            // 减益被提前移除时，ModBuff.Update 不再执行。
+            if (Main.netMode != NetmodeID.MultiplayerClient && HalfDeclineBaseLifeMax > 0 && !npc.HasBuff<HalfDeclineDebuff>())
+                EndHalfDecline(npc);
+
             derelictDebuff = false;
             derelictDebuffFlag = false;
             //derelictDebuffTypeMelee = false;
@@ -48,9 +53,7 @@ namespace WBHMODE.Common.GlobalNPCs
         }
         public override void OnSpawn(NPC npc, IEntitySource source)
         {
-            lifeMax2 = npc.life;
             derelictDebuffPool[0] = 0;
-            //Main.NewText("CurLife: " + npc.life + " | MaxLife: " + npc.lifeMax, new Color(0, 255, 255));
         }
         public override void UpdateLifeRegen(NPC npc, ref int damage)
         {
@@ -79,16 +82,75 @@ namespace WBHMODE.Common.GlobalNPCs
                 npc.lifeRegen -= (int)v;
             }
         }
-        public override void OnHitPlayer(NPC npc, Player target, Player.HurtInfo hurtInfo)
+
+        internal void SetHalfDeclineLifeMax(NPC npc, int newMax)
         {
-            if (npc.lifeMax != npc.GetGlobalNPC<ModGlobalNPC>().lifeMax2)
+            if (Main.netMode == NetmodeID.MultiplayerClient || npc.lifeMax == newMax || npc.lifeMax <= 0 || npc.life <= 0)
+                return;
+
+            // 连续调整上限时沿用同一比例，避免每次取整都额外扣血。受伤或回血后再重新取样。
+            if (halfDeclineRatio.Max == 0 || ScaleHalfDeclineLife(npc.lifeMax) != npc.life)
+                halfDeclineRatio = (npc.life, npc.lifeMax);
+
+            npc.life = ScaleHalfDeclineLife(newMax);
+            npc.lifeMax = newMax;
+            if (Main.netMode == NetmodeID.Server)
             {
-                float percent = npc.life / (npc.lifeMax * 1.0f);
-                int newLifeMax = npc.lifeMax + npc.GetGlobalNPC<ModGlobalNPC>().lifeMax2 / 10;
-                npc.lifeMax = Math.Min(newLifeMax, npc.GetGlobalNPC<ModGlobalNPC>().lifeMax2);
-                npc.life = (int)(percent * npc.lifeMax);
+                // 效果结束后也要发出复原值，不能用当前有无 Buff 作为发送条件。
+                syncHalfDeclineLife = true;
+                npc.netUpdate = true;
             }
         }
+
+        private int ScaleHalfDeclineLife(int maxLife) =>
+            Math.Max(1, (int)((long)halfDeclineRatio.Life * maxLife / halfDeclineRatio.Max));
+
+        public override void SendExtraAI(NPC npc, BitWriter bitWriter, BinaryWriter binaryWriter)
+        {
+            bool send = syncHalfDeclineLife && npc.life > 0;
+            bitWriter.WriteBit(send);
+            if (!send)
+                return;
+
+            // 原版 SyncNPC 不发送自定义上限，满血时还会省略当前生命值。
+            binaryWriter.Write7BitEncodedInt(npc.lifeMax);
+            binaryWriter.Write7BitEncodedInt(npc.life);
+        }
+
+        public override void ReceiveExtraAI(NPC npc, BitReader bitReader, BinaryReader binaryReader)
+        {
+            if (!bitReader.ReadBit())
+                return;
+
+            int maxLife = binaryReader.Read7BitEncodedInt();
+            int life = binaryReader.Read7BitEncodedInt();
+            if (Main.netMode == NetmodeID.MultiplayerClient)
+            {
+                npc.lifeMax = maxLife;
+                npc.life = life;
+            }
+        }
+
+        internal void EndHalfDecline(NPC npc)
+        {
+            if (HalfDeclineBaseLifeMax > 0)
+                SetHalfDeclineLifeMax(npc, HalfDeclineBaseLifeMax);
+
+            HalfDeclineTicks = 0;
+            HalfDeclineBaseLifeMax = 0;
+            halfDeclineRatio = default;
+        }
+
+        internal void RecoverHalfDecline(NPC npc)
+        {
+            if (Main.netMode == NetmodeID.MultiplayerClient || !npc.active || npc.life <= 0 ||
+                npc.lifeMax >= HalfDeclineBaseLifeMax || !npc.HasBuff<HalfDeclineDebuff>())
+                return;
+
+            int recovery = Math.Min(Math.Max(HalfDeclineBaseLifeMax / 10, 1), HalfDeclineBaseLifeMax - npc.lifeMax);
+            SetHalfDeclineLifeMax(npc, npc.lifeMax + recovery);
+        }
+
         public override void OnHitByItem(NPC npc, Player player, Item item, NPC.HitInfo hit, int damageDone)
         {
             if (derelictDebuff)

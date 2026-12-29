@@ -1,60 +1,49 @@
 ﻿using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Text;
-using System.Threading.Tasks;
-using Terraria.ID;
 using Terraria;
+using Terraria.ID;
 using Terraria.ModLoader;
 using WBHMODE.Common.GlobalNPCs;
-using Microsoft.Xna.Framework;
 
 namespace WBHMODE.Content.Buffs
 {
     public class HalfDeclineDebuff : ModBuff
     {
+        private const int DeclineInterval = 12;
+
         public override void SetStaticDefaults()
         {
             Main.debuff[Type] = true;
             Main.pvpBuff[Type] = false;
             BuffID.Sets.GrantImmunityWith[Type].Add(ModContent.BuffType<HalfDeclineDebuff>());
         }
+
         public override void Update(NPC npc, ref int buffIndex)
         {
-            //Main.NewText("Last Time: " + npc.buffTime[buffIndex]);
-            //ModGlobalNPC modGlobalNPC = npc.GetGlobalNPC<ModGlobalNPC>();
-            npc.GetGlobalNPC<ModGlobalNPC>().halfDeclineDebuff = true;
-            //ref float AI_State = ref npc.ai[0];
-            //ref float AI_Timer = ref npc.ai[1];
-            npc.ai[1]+=1f;
-            //Main.NewText("Timer: " + npc.ai[1] + " | MaxLife: " + npc.lifeMax + " | CurLife: " + npc.life + " | OriMax: " + npc.GetGlobalNPC<ModGlobalNPC>().lifeMax2, new Color(0, 255, 255));
-            if (npc.ai[1] >= 12f) {
-                float percent = npc.life / (npc.lifeMax * 1.0f);
-                if (npc.lifeMax * 2 > npc.GetGlobalNPC<ModGlobalNPC>().lifeMax2)
-                {
-                    if (npc.lifeMax - Math.Max(npc.GetGlobalNPC<ModGlobalNPC>().lifeMax2 / 1000, 1) >= 1) { 
-                        npc.lifeMax -= Math.Max(npc.GetGlobalNPC<ModGlobalNPC>().lifeMax2 / 1000, 1);
-                    } else {
-                        npc.lifeMax = 1;
-                    }
-                    npc.life = Math.Max((int)(percent * npc.lifeMax), 1);
-                    npc.ai[1] = 0;
-                } else {
-                    npc.ai[1] = 12f;
-                }
-            }
-            //if (npc.GetGlobalNPC<ModGlobalNPC>().halfDeclineFlag != 0) {
-            //    npc.ai[0] = 1f;
-            //}
-            if (npc.buffTime[buffIndex] == 0)
+            // 联机时只有服务器计时、结算。共用血条的附属体节不独立扣血。
+            if (Main.netMode == NetmodeID.MultiplayerClient || (npc.realLife >= 0 && npc.realLife != npc.whoAmI))
+                return;
+
+            ModGlobalNPC state = npc.GetGlobalNPC<ModGlobalNPC>();
+            if (npc.buffTime[buffIndex] <= 0)
             {
-                npc.ai[1] = 0f;
-                if (npc.lifeMax != npc.GetGlobalNPC<ModGlobalNPC>().lifeMax2)
-                {
-                    float percent = npc.life / (npc.lifeMax * 1.0f);
-                    npc.lifeMax = npc.GetGlobalNPC<ModGlobalNPC>().lifeMax2;
-                    npc.life = (int)(percent * npc.lifeMax);
-                }
+                state.EndHalfDecline(npc);
+                return;
+            }
+
+            // 蠕虫的 ai[1] 存放前一体节的索引，计时必须使用当前体节自己的状态。
+            if (state.HalfDeclineBaseLifeMax == 0)
+                state.HalfDeclineBaseLifeMax = npc.lifeMax;
+
+            if (++state.HalfDeclineTicks < DeclineInterval)
+                return;
+
+            state.HalfDeclineTicks = 0;
+            int original = state.HalfDeclineBaseLifeMax;
+            int minimum = Math.Max(original / 2, 1);
+            if (npc.lifeMax > minimum)
+            {
+                int decrease = Math.Max(original / 1000, 1);
+                state.SetHalfDeclineLifeMax(npc, Math.Max(npc.lifeMax - decrease, minimum));
             }
         }
     }
