@@ -11,6 +11,7 @@ using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.DataStructures;
 using Terraria.GameContent;
+using WBHMODE.Content.Buffs;
 using WBHMODE.Content.Projectiles;
 
 namespace WBHMODE.Content.Items.Weapons
@@ -35,16 +36,15 @@ namespace WBHMODE.Content.Items.Weapons
             Item.staff[Item.type] = true;
             Item.UseSound = SoundID.Item44;
             Item.DamageType = DamageClass.Summon;
-            //Item.buffType = ModContent.BuffType<GliderBuff>();
-            //Item.buffTime = 3600;
+            Item.buffType = ModContent.BuffType<VirtualSoldierBuff>();
             Item.shoot = ModContent.ProjectileType<VirtualSoldier>();
             Item.shootSpeed = 10f;
 
         }
         public override bool Shoot(Player player, EntitySource_ItemUse_WithAmmo source, Vector2 position, Vector2 velocity, int type, int damage, float knockback)
         {
+            player.AddBuff(Item.buffType, 2);
             return true;
-            //return base.Shoot(player, source, position, velocity, type, damage, knockback);
         }
         public override void AddRecipes()
         {

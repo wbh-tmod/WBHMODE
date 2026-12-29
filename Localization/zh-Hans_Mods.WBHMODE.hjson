@@ -291,7 +291,14 @@ Items: {
 
 	VirtualArmy: {
 		DisplayName: 虚像兵
-		Tooltip: ""
+		Tooltip:
+			'''
+			召唤虚像兵近身攻击，每次命中有 25% 概率施加 5 秒破败
+			可锁定自身周围 40 格内的敌怪，距目标超过 10 格时发起冲刺
+			若连续 2 秒与你相距超过 10 格，也会向锁定的目标冲刺
+			冲刺造成双倍伤害，击中目标后沿原方向再冲 5 格，冷却 2 秒
+			若连续 2 秒与你相距超过 20 格，会原地爆炸，伤害周围 5 格内的敌怪并回到你身边
+			'''
 	}
 
 	SculptureWoodWorkbench: {
@@ -390,7 +397,8 @@ Projectiles: {
 	// ErrorArrow.DisplayName: Error Arrow
 	// ErrorArrowProjectile.DisplayName: Error Arrow Projectile
 	// HalfDeclineArrowProjectile.DisplayName: Half Decline Arrow Projectile
-	// VirtualSoldier.DisplayName: Virtual Soldier
+	VirtualSoldier.DisplayName: 虚像兵
+	VirtualSoldierExplosion.DisplayName: 虚像兵爆炸
 }
 
 Tiles: {
@@ -437,13 +445,13 @@ Buffs: {
 	}
 
 	DerelictDebuff: {
-		// DisplayName: Derelict Debuff
+		DisplayName: 破败
 		// Description: Mods.WBHMODE.Buffs.DerelictDebuff.Description
 	}
 
 	VirtualSoldierBuff: {
-		// DisplayName: Virtual Soldier Buff
-		// Description: Mods.WBHMODE.Buffs.VirtualSoldierBuff.Description
+		DisplayName: 虚像兵
+		Description: 虚像兵正在为你作战
 	}
 }
 
