@@ -14,12 +14,16 @@ namespace WBHMODE.Content.Projectiles
     {
         private const int Tile = 16;
         private const int Second = 60;
-        private const int LockRange = 120; // * Tile;
-        private const int DashRange = 30; // * Tile;
-        private const int RecallRange = 60; // * Tile;
+        // private const int LockRange = 120 * Tile;
+        // private const int DashRange = 30 * Tile;
+        // private const int RecallRange = 60 * Tile;
+        private const int LockRange = 40 * Tile;
+        private const int DashRange = 10 * Tile;
+        private const int RecallRange = 20 * Tile;
         private const int AwayDelay = 2 * Second;
         private const int DashCooldown = 2 * Second;
-        private const int FollowThroughDistance = 25; // * Tile;
+        // private const int FollowThroughDistance = 25 * Tile;
+        private const int FollowThroughDistance = 5 * Tile;
         private const int DashSpeed = 32;
         private const float DashDamage = 2f;
         private const int SwingDuration = 12;
