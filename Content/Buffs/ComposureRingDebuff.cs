@@ -22,7 +22,8 @@ namespace WBHMODE.Content.Buffs
         }
         public override void Update(Player player, ref int buffIndex)
         {
-            player.GetModPlayer<ModGlobalPlayer>().composureRingDebuff = true;
+            // 最后一次更新时剩余时间已经归零，避免额外阻挡一帧。
+            player.GetModPlayer<ModGlobalPlayer>().composureRingDebuff = player.buffTime[buffIndex] > 0;
         }
     }
 }

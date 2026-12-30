@@ -24,8 +24,13 @@ namespace WBHMODE.Content.Items.Accessories
         }
         public override void UpdateAccessory(Player player, bool hideVisual)
         {
-            if (!player.GetModPlayer<ModGlobalPlayer>().composureRingDebuff)
-                player.AddBuff(ModContent.BuffType<ComposureRingBuff>(), 1);
+            var state = player.GetModPlayer<ModGlobalPlayer>();
+            if (state.ComposureRingOnCooldown)
+                return;
+
+            // 饰品更新晚于 Buff 更新，冷却结束当帧即可再次触发。
+            player.AddBuff(ModContent.BuffType<ComposureRingBuff>(), 1);
+            state.composureRingBuff = player.HasBuff<ComposureRingBuff>();
         }
         public override void AddRecipes()
         {

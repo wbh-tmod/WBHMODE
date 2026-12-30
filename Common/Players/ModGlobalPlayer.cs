@@ -20,8 +20,12 @@ namespace WBHMODE.Common.Players
 {
     public class ModGlobalPlayer : ModPlayer
     {
+        private const int ComposureRingCooldownTicks = 3 * 60;
+        private int composureRingCooldown;
         public bool composureRingBuff;
         public bool composureRingDebuff;
+        internal bool ComposureRingOnCooldown => composureRingCooldown > 0 || composureRingDebuff;
+
         public int silenceShield;
         public bool silenceArmorBuff;
         public bool silenceArmorTimerBuff;
@@ -31,7 +35,6 @@ namespace WBHMODE.Common.Players
         private int pendingProjectileType;
         private uint pendingHitTick;
 
-        //public int composureRingBuffTimer;
         public override void ResetEffects()
         {
             composureRingBuff = false;
@@ -40,7 +43,6 @@ namespace WBHMODE.Common.Players
             silenceArmorBuff = false;
             silenceArmorTimerBuff = false;
             silenceTimer = 0;
-            //composureRingBuffTimer = 0;
             VirtualArmyBuff = false;
         }
 
@@ -89,20 +91,25 @@ namespace WBHMODE.Common.Players
 
         public override void PostHurt(Player.HurtInfo info)
         {
-            //if (composureRingBuff && composureRingBuffTimer == 0)
-            if (composureRingBuff)
-            {
-#if DEBUG
-                Player.AddBuff(BuffID.Regeneration, 120);
-#endif
-                //composureRingBuffTimer = 180;
-                Player.AddBuff(ModContent.BuffType<ComposureRingDebuff>(), 180);
+            if (Player.whoAmI != Main.myPlayer || !composureRingBuff || ComposureRingOnCooldown ||
+                info.Cancelled || info.Damage <= 0)
+                return;
 
-                IEntitySource source = Player.GetSource_FromThis();
-                Vector2 unit = Vector2.UnitX; // 这是（1,0）
-                int p = Projectile.NewProjectile(source, Player.Center, -unit, ModContent.ProjectileType<ComposureRingProjectile>(), 1, 10);
-            }
+            int wave = Projectile.NewProjectile(Player.GetSource_FromThis(), Player.Center, -Vector2.UnitX,
+                ModContent.ProjectileType<ComposureRingProjectile>(), 1, 10, Player.whoAmI);
+            if ((uint)wave >= Main.maxProjectiles)
+                return;
+
+            // 当次受伤立即进入冷却，避免同一帧内的其他伤害再次触发。
+            composureRingCooldown = ComposureRingCooldownTicks;
+            composureRingBuff = false;
+            Player.ClearBuff(ModContent.BuffType<ComposureRingBuff>());
+            Player.AddBuff(ModContent.BuffType<ComposureRingDebuff>(), ComposureRingCooldownTicks);
+#if DEBUG
+            Player.AddBuff(BuffID.Regeneration, 120);
+#endif
         }
+
         public override void ModifyHurt(ref Player.HurtModifiers modifiers)
         {
             if (silenceArmorBuff)
@@ -136,6 +143,9 @@ namespace WBHMODE.Common.Players
         }
         public override void PreUpdate()
         {
+            if (composureRingCooldown > 0)
+                composureRingCooldown--;
+
             if (silenceArmorBuff)
             {
                 if (silenceShield != 10 && !silenceArmorTimerBuff)
@@ -143,14 +153,6 @@ namespace WBHMODE.Common.Players
                     Player.AddBuff(ModContent.BuffType<SilenceArmorTimerBuff>(), 600);
                 }
             }
-            //if (composureRingBuffTimer > 0)
-            //{
-            //    composureRingBuffTimer--;
-            //}
-            //if (composureRingBuffTimer < 0)
-            //{
-            //    composureRingBuffTimer = 0;
-            //}
         }
     }
 }
